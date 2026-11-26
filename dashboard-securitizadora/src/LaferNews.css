@@ -68,6 +68,24 @@
 
 .ln-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr); align-items: start; gap: 16px; }
 .ln-overview-side { display: grid; gap: 16px; }
+.ln-summary-copy { display: grid; gap: 1rem; max-width: 68ch; color: #334155; }
+.ln-summary-copy p { font-size: 1rem; line-height: 1.75; }
+.ln-summary-topic { color: #0f172a; font-weight: 750; }
+.ln-summary-reference {
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: #1d4ed8;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .16em;
+  white-space: nowrap;
+}
+.ln-summary-reference:hover { color: #1e3a8a; }
+.ln-watch-list .ln-summary-reference { text-align: left; white-space: normal; }
 .ln-panel { min-width: 0; padding: clamp(15px, 2vw, 24px); border: 1px solid var(--ln-line); border-radius: 14px; background: white; box-shadow: var(--ln-shadow); }
 .ln-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 14px; }
 .ln-highlight { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 15px 0; border-top: 1px solid var(--ln-line); }
@@ -112,6 +130,7 @@
 .ln-decision .ln-actions, .ln-panel h4 + .ln-actions { margin-top: 8px; }
 .ln-panel .ln-chips + h4 { margin-top: 18px; }
 .ln-disclosures { display: grid; gap: 8px; margin-top: 10px; }
+.ln-memory-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .ln-secondary { margin: 14px 0; }
 .ln-detail { border: 1px solid var(--ln-line); border-radius: 9px; }
 .ln-detail summary { padding: 10px 12px; border-radius: 9px; color: var(--ln-primary); font-size: 13px; font-weight: 750; cursor: pointer; }
@@ -132,6 +151,7 @@
 .ln-text { white-space: pre-line; }
 
 @media (max-width: 800px) {
+  .ln-memory-columns { grid-template-columns: 1fr; }
   .ln-overview { grid-template-columns: minmax(0, 1fr); }
   .ln-overview-side { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

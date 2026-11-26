@@ -37,8 +37,8 @@ function Heading({ label, title, children }) {
   </div>;
 }
 
-function Disclosure({ title, children }) {
-  return <details className="ln-detail">
+function Disclosure({ title, children, open }) {
+  return <details className="ln-detail" open={open}>
     <summary>{title}</summary>
     <div className="ln-detail-body">{children}</div>
   </details>;
@@ -147,16 +147,40 @@ function Memory({ memory, newsLinks, download }) {
 }
 
 function Summary({ run, open, newsLinks, download }) {
+  const referencePages = new Map([
+    ...run.news.map(({ id }) => [id, "news"]),
+    ...(run.memoryCatalog ?? run.memories).map(({ id }) => [id, "memories"]),
+    ...run.pending.map(({ id }) => [id, "pending"]),
+  ]);
+  const renderReferences = (text) => text.split(/\b(PEND-\d+|MEM-\d+|P\d+)\b/g).map((part, index) => {
+    const page = referencePages.get(part);
+    return page
+      ? <button type="button" className="ln-summary-reference" key={index} onClick={() => open(page, part)}>
+          {part}
+        </button>
+      : part;
+  });
   return <div className="ln-overview">
     <section className="ln-panel">
-      <Heading label="Leitura da rodada" title="Destaques da execução" />
-      {run.summary.map((point, index) => {
+      <Heading label="Leitura da rodada" title={run.summaryOriginal ? "Resumo da rodada" : "Destaques da execução"} />
+      {run.summaryOriginal ? <div className="ln-summary-copy">
+        {run.summary.map((point) => {
+          const topic = point.text.match(/^\*\*([^*\n]+)\*\*\s+([\s\S]+)$/)
+            ?? point.text.match(/^([\p{L}, -]{2,44}\.)\s+([\s\S]+)$/u);
+          const body = topic?.[2] ?? point.text;
+
+          return <p key={point.text}>
+            {topic && <><strong className="ln-summary-topic">{renderReferences(topic[1])}</strong>{" "}</>}
+            {renderReferences(body)}
+          </p>;
+        })}
+      </div> : run.summary.map((point, index) => {
         const match = point.text.match(/^\*\*(.+?)\*\*\s*(.*)$/s);
         return <article key={point.text} className="ln-highlight">
           <span className="ln-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
           <div>
-            {match && <h4>{plain(match[1]).replace(/\.$/, "")}</h4>}
-            <p>{plain(match?.[2] ?? point.text)}</p>
+            {match && <h4>{renderReferences(plain(match[1]).replace(/\.$/, ""))}</h4>}
+            <p>{renderReferences(plain(match?.[2] ?? point.text))}</p>
             <div className="ln-actions">{newsLinks(point.newsIds)}</div>
           </div>
         </article>;
@@ -166,7 +190,11 @@ function Summary({ run, open, newsLinks, download }) {
       <section className="ln-panel">
         <Heading label="Em acompanhamento" title="Pendências" />
         {run.pending.length ? <ul className="ln-watch-list">
-          {run.pending.map((entry) => <li key={entry.title}>{entry.title.replace(/^PEND-\d+ — /, "")}</li>)}
+          {run.pending.map((entry) => <li key={entry.id}>
+            <button type="button" className="ln-summary-reference" onClick={() => open("pending", entry.id)}>
+              {entry.title.replace(/^PEND-\d+ — /, "")}
+            </button>
+          </li>)}
         </ul> : <p className="ln-muted">Nenhuma pendência nesta execução.</p>}
         {!!run.pending.length && <button className="ln-link-button" onClick={() => open("pending")}>Ver pendências →</button>}
       </section>
@@ -180,6 +208,59 @@ function Summary({ run, open, newsLinks, download }) {
     </aside>
   </div>;
 }
+async function loadRun(file) {
+  const { data, error } = await bucket.download(file);
+  if (error) throw error;
+  const run = JSON.parse(await data.text());
+  if (run.version !== 1 || `${run.revision}.json` !== file) throw new Error("Manifesto inválido");
+  return run;
+}
+
+function mergeMemories(entries, run) {
+  for (const memory of run.memoryCatalog ?? run.memories) {
+    const current = entries.get(memory.id);
+    const updated = memory.details.atualizada_em ?? "";
+    const currentUpdated = current?.memory.details.atualizada_em ?? "";
+    const preferred = !current || updated > currentUpdated
+      ? { memory, revision: run.revision }
+      : current;
+    const origin = current?.origin ?? (memory.newsIds.length ? { run, ids: memory.newsIds } : null);
+    entries.set(memory.id, { ...preferred, origin });
+  }
+}
+
+function MemoryCatalog({ entries, open }) {
+  const historical = (memory) => ["arquivada", "superada"].includes(memory.details.status);
+  const row = ({ memory }) => <button type="button" className="ln-row" key={memory.id}
+    onClick={() => open("memories", memory.id)}>
+    <span><strong>{memory.title}</strong><small>{memory.id} · {memory.details.status}</small></span>
+    <span className="ln-row-arrow" aria-hidden="true">→</span>
+  </button>;
+
+  const groups = [
+    { kind: "episodica", title: "Memórias episódicas" },
+    { kind: "semantica", title: "Memórias semânticas" },
+  ];
+
+  return <div className="ln-memory-columns">
+    {groups.map(({ kind, title }) => {
+      const group = entries.filter(({ memory }) => memory.kind === kind);
+      const current = group.filter(({ memory }) => !historical(memory));
+      const history = group.filter(({ memory }) => historical(memory));
+
+      return <section className="ln-panel" key={kind}>
+        <Heading label="Wiki" title={title}><Badge>{current.length} atuais</Badge></Heading>
+        {current.length ? <div className="ln-list">{current.map(row)}</div> : <p>Nenhuma memória atual.</p>}
+        <div className="ln-disclosures">
+          <h4>Histórico</h4>
+          {history.length ? <div className="ln-list">{history.map(row)}</div> : <p>Nenhuma memória arquivada ou superada.</p>}
+        </div>
+      </section>;
+    })}
+  </div>;
+}
+
+
 export default function LaferNews() {
   const [files, setFiles] = useState(null);
   const [file, setFile] = useState("");
@@ -189,6 +270,9 @@ export default function LaferNews() {
   const [page, setPage] = useState("summary");
   const [itemId, setItemId] = useState("");
   const [retry, setRetry] = useState(0);
+  const [catalogRequested, setCatalogRequested] = useState(false);
+  const [catalog, setCatalog] = useState(null);
+  const [catalogRetry, setCatalogRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -218,10 +302,7 @@ export default function LaferNews() {
     let cancelled = false;
     async function load() {
       try {
-        const { data, error } = await bucket.download(file);
-        if (error) throw error;
-        const run = JSON.parse(await data.text());
-        if (run.version !== 1 || `${run.revision}.json` !== file) throw new Error("Manifesto inválido");
+        const run = await loadRun(file);
         if (!cancelled) setResult({ file, run });
       } catch {
         if (!cancelled) setResult({ file, error: true });
@@ -231,17 +312,41 @@ export default function LaferNews() {
     return () => { cancelled = true; };
   }, [file, retry]);
 
+  useEffect(() => {
+    if (!catalogRequested || !files?.length) return;
+    let cancelled = false;
+    async function loadCatalog() {
+      const entries = new Map();
+      try {
+        const batchSize = 8;
+        for (let offset = 0; offset < files.length; offset += batchSize) {
+          const runs = await Promise.all(files.slice(offset, offset + batchSize).map(({ name }) => loadRun(name)));
+          if (cancelled) return;
+          for (const run of runs) mergeMemories(entries, run);
+        }
+        setCatalog({ files, entries });
+      } catch {
+        if (!cancelled) setCatalog({ files, error: true });
+      }
+    }
+    loadCatalog();
+    return () => { cancelled = true; };
+  }, [catalogRequested, files, catalogRetry]);
+
   const current = result?.file === file ? result : null;
+  const currentCatalog = catalog?.files === files ? catalog : null;
+  const selectedMemory = currentCatalog?.entries?.get(itemId);
   const run = current?.run;
   const open = (nextPage, id = "") => {
+    if (nextPage === "memories") setCatalogRequested(true);
     setPage(nextPage);
     setItemId(id);
     setDownloadError(false);
   };
 
-  async function download(path) {
+  async function download(path, revision = run.revision) {
     setDownloadError(false);
-    const { data, error } = await bucket.download(`${run.revision}/${path}`);
+    const { data, error } = await bucket.download(`${revision}/${path}`);
     if (error) {
       setDownloadError(true);
       return;
@@ -259,20 +364,25 @@ export default function LaferNews() {
   const detailHeading = useRef(null);
   useEffect(() => {
     if (itemId) detailHeading.current?.focus();
-  }, [itemId]);
+  }, [itemId, selectedMemory]);
 
-  const newsLinks = (ids) => ids.map((id) => {
-    const item = run.news.find((entry) => entry.id === id);
-    return <button className="ln-link-button" key={id} onClick={() => open("news", id)}>{item.title} <span aria-hidden="true">→</span></button>;
+  const newsLinks = (ids, origin = run) => ids.map((id) => {
+    const item = origin.news.find((entry) => entry.id === id);
+    if (!item) return null;
+    return <button className="ln-link-button" key={id} onClick={() => {
+      setFile(`${origin.revision}.json`);
+      open("news", id);
+    }}>{item.title} <span aria-hidden="true">→</span></button>;
   });
 
   const metrics = run ? [
     ["news", "Notícias triadas", run.news.length, "indigo"],
     ["sources", "Fontes registradas", Object.keys(run.sources).length, "slate"],
-    ["memories", "Memórias", run.memories.length, "green"],
+    ["memories", "Memórias da rodada", run.memories.length, "green"],
     ["pending", "Pendências", run.pending.length, "amber"],
   ] : [];
-  const detailPage = itemId && (page === "news" || page === "memories");
+  const selectedPending = page === "pending" ? run?.pending.find(({ id }) => id === itemId) : null;
+  const detailPage = itemId && (page === "news" || (page === "memories" && selectedMemory) || selectedPending);
   const usedSources = new Set(run?.news.flatMap((item) =>
     item.claims.flatMap((claim) => claim.evidence.map((entry) => entry.sourceId))
   ));
@@ -313,7 +423,7 @@ export default function LaferNews() {
         <Summary run={run} open={open} newsLinks={newsLinks} download={download} />
       </>}
       {detailPage && <button className="ln-link-button ln-back" ref={detailHeading} onClick={() => open(page)}>
-        ← {page === "news" ? "Todas as notícias" : "Todas as memórias"}
+        ← {page === "pending" ? "Todas as pendências" : page === "news" ? "Todas as notícias" : "Todas as memórias"}
       </button>}
       {page === "news" && (itemId
         ? <News key={itemId} item={run.news.find((item) => item.id === itemId)} run={run} open={open} />
@@ -328,24 +438,28 @@ export default function LaferNews() {
             </button>;
           })}</div>
         </section>)}
-      {page === "memories" && (itemId
-        ? <Memory key={itemId} memory={run.memories.find((memory) => memory.id === itemId)} newsLinks={newsLinks} download={download} />
-        : <section className="ln-panel">
-          <Heading label="Wiki" title="Memórias da execução"><Badge>{run.memories.length} registros</Badge></Heading>
-          {run.memories.length === 0 && <p>Nenhuma memória nesta execução.</p>}
-          <div className="ln-list">{run.memories.map((memory) => <button className="ln-row" key={memory.id} onClick={() => open("memories", memory.id)}>
-            <span><strong>{memory.title}</strong><small>{memory.id} · {memory.details.status}</small></span>
-            <Badge tone="indigo">{memory.kind === "episodica" ? "Episódica" : "Semântica"}</Badge>
-            <span className="ln-row-arrow" aria-hidden="true">→</span>
-          </button>)}</div>
-        </section>)}
+      {page === "memories" && <>
+        {!currentCatalog && <p className="ln-panel ln-feedback" role="status">Carregando o catálogo de memórias…</p>}
+        {currentCatalog?.error && <p className="ln-panel ln-feedback" role="alert">
+          Não foi possível carregar o catálogo.{" "}
+          <button onClick={() => { setCatalog(null); setCatalogRetry(catalogRetry + 1); }}>Tentar novamente</button>
+        </p>}
+        {selectedMemory && <Memory key={itemId} memory={selectedMemory.memory}
+          newsLinks={() => selectedMemory.origin && newsLinks(selectedMemory.origin.ids, selectedMemory.origin.run)}
+          download={(path) => download(path, selectedMemory.revision)} />}
+        {currentCatalog?.entries && !selectedMemory && <MemoryCatalog
+          entries={[...currentCatalog.entries.values()].sort((a, b) => a.memory.id.localeCompare(b.memory.id, "pt-BR", { numeric: true }))}
+          open={open} />}
+      </>}
       {page === "pending" && <section className="ln-panel">
         <Heading label="Acompanhamento" title="Pendências de verificação"><Badge tone="amber">{run.pending.length} registros</Badge></Heading>
         {!run.pending.length && <p>Nenhuma pendência nesta execução.</p>}
-        <div className="ln-disclosures">{run.pending.map((entry) => <Disclosure key={entry.title} title={entry.title}>
-          <p className="ln-text">{plain(entry.body)}</p>
-          <div className="ln-actions">{newsLinks(entry.newsIds)}</div>
-        </Disclosure>)}</div>
+        <div className="ln-disclosures">{(selectedPending ? [selectedPending] : run.pending).map((entry) =>
+          <Disclosure key={entry.id} title={entry.title} open={selectedPending ? true : undefined}>
+            <p className="ln-text">{plain(entry.body)}</p>
+            <div className="ln-actions">{newsLinks(entry.newsIds)}</div>
+          </Disclosure>
+        )}</div>
       </section>}
       {page === "sources" && <section className="ln-panel">
         <Heading label="Rastreabilidade" title="Catálogo de fontes"><Badge>{Object.keys(run.sources).length} registros</Badge></Heading>
