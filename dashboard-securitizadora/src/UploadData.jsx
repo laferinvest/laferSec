@@ -1008,127 +1008,46 @@ const dateKeyVariants = (value) => {
   return variants;
 };
 
-const hasDateIntersection = (left, right) => {
-  for (const value of left) {
-    if (right.has(value)) return true;
-  }
-  return false;
-};
-
 const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) => {
-  const isWbaRow = (row) => cleanNumber(row?.Desagio) === 0 &&
-    normalizarTexto(row?.[SMART_SOURCE_TYPE]) !== "npp";
-
   const sourceItems = rows
     .filter((row) =>
-      isWbaRow(row) &&
+      cleanNumber(row?.Desagio) === 0 &&
+      normalizarTexto(row?.[SMART_SOURCE_TYPE]) !== "npp" &&
       limpaChave(row.Dcto) &&
       limpaChave(row["Dt.Emis"]) &&
       limpaChave(row.Vcto)
     )
     .map((row) => ({
       row,
-      isWba: true,
-      dcto: limpaChave(row.Dcto),
-      dctoNormalized: normalizeDctoKey(row.Dcto),
-      emisVariants: dateKeyVariants(row["Dt.Emis"]),
-      matchVctoVariants: new Set(
-        getImportMatchVctos(row).flatMap((vcto) => Array.from(dateKeyVariants(vcto)))
-      ),
       nextValue: row.inadimplencia ?? null,
+      titleKey: JSON.stringify([
+        normalizarChaveEntidade(row.Cliente),
+        normalizarChaveEntidade(row.Sacado),
+        normalizeDctoKey(row.Dcto),
+        cleanDate(row["Dt.Emis"]),
+        cleanDate(row.Vcto),
+        limpaChave(row["Borderô"]),
+      ]),
     }));
 
-  if (sourceItems.length === 0) {
-    return {
-      updatedCount: 0,
-      classifiedCount: 0,
-      fetchedCount: 0,
-      matchedCount: 0,
-      fallbackMatchedCount: 0,
-      changedCount: 0,
-    };
+  if (!sourceItems.length) return { updatedCount: 0, ambiguousCount: 0 };
+
+  setSmartProgress(`Conferindo correspondências para ${sourceItems.length} título(s) WBA...`);
+
+  // Uma prorrogação pode mudar o vencimento e a grafia do documento.
+  // Inclua todas as páginas WBA para detectar candidatos com essas diferenças.
+  const secInfoRows = [];
+  const pageSize = 500;
+  let lastId = null;
+  for (;;) {
+    let query = supabase.from("secInfo").select("*").order("id").limit(pageSize);
+    if (lastId !== null) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    if (error) throw new Error(`Erro ao buscar títulos antigos na secInfo: ${error.message}`);
+    if (!data.length) break;
+    secInfoRows.push(...data);
+    lastId = data[data.length - 1].id;
   }
-
-  const borderos = Array.from(
-    new Set(
-      sourceItems
-        .map((item) => item.row["Borderô"])
-        .filter((value) => value !== null && value !== undefined && value !== "")
-    )
-  );
-
-  const vctos = Array.from(
-    new Set(
-      sourceItems
-        .flatMap((item) => Array.from(item.matchVctoVariants))
-        .filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value))
-    )
-  );
-
-  const dctos = Array.from(
-    new Set(
-      sourceItems
-        .map((item) => item.row.Dcto)
-        .filter((value) => value !== null && value !== undefined && value !== "")
-    )
-  );
-
-  setSmartProgress(`Atualizando dados WBA na secInfo para ${sourceItems.length} título(s)...`);
-
-  const secInfoRowsById = new Map();
-
-  const chunkArray = (arr, size = 250) => {
-    const chunks = [];
-
-    for (let i = 0; i < arr.length; i += size) {
-      chunks.push(arr.slice(i, i + size));
-    }
-
-    return chunks;
-  };
-
-  const fetchSecInfoCandidates = async (field, values, label) => {
-    const cleanValues = Array.from(
-      new Set(
-        values
-          .map((v) => (typeof v === "string" ? v.trim() : v))
-          .filter((v) => v !== null && v !== undefined && v !== "")
-      )
-    );
-
-    if (!cleanValues.length) return;
-
-    for (const chunk of chunkArray(cleanValues, 250)) {
-      const { data, error } = await supabase
-        .from("secInfo")
-        .select("*")
-        .in(field, chunk);
-
-      if (error) {
-        console.error(`Erro Supabase ao buscar secInfo por ${label}`, {
-          field,
-          label,
-          qtdValores: chunk.length,
-          exemplos: chunk.slice(0, 20),
-          error,
-        });
-
-        throw new Error(
-          `Erro ao buscar títulos antigos na secInfo por ${label}: ${error.message}`
-        );
-      }
-
-      (data || []).forEach((row) => {
-        secInfoRowsById.set(row.id, row);
-      });
-    }
-  };
-
-  await fetchSecInfoCandidates('"Borderô"', borderos, "Borderô");
-  await fetchSecInfoCandidates("Vcto", vctos, "Vcto");
-  await fetchSecInfoCandidates("Dcto", dctos, "Dcto");
-
-  const secInfoRows = Array.from(secInfoRowsById.values());
 
   const getIsoDateVariants = (value) =>
     Array.from(dateKeyVariants(value)).filter((variant) => /^\d{4}-\d{2}-\d{2}$/.test(variant));
@@ -1192,6 +1111,8 @@ const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) =
     const row = item.row;
 
     return JSON.stringify({
+      titleKey: item.titleKey,
+      entrada: cleanNumber(row.Entrada),
       inadimplencia: normalizarTexto(item.nextValue),
       status: normalizarTexto(row.Status),
       pgto: limpaChave(cleanDate(row.Pgto)),
@@ -1219,7 +1140,6 @@ const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) =
   sourceItems.forEach((item) => {
     const row = item.row;
     if (hasRowPgto(row) || isStatusBaixado(row)) return;
-    if (!isStatusAberto(row) && hasRowPgto(row)) return;
 
     if (limpaChave(row.Cliente)) {
       addToIndex(openReplacementIndex.clienteDcto, clienteDctoKey(row), item);
@@ -1229,43 +1149,54 @@ const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) =
     }
   });
 
-  const findOpenReplacementSource = (targetRow) => {
+  const matchesSourceBordero = (item, targetRow) => {
+    const sourceBordero = limpaChave(item.row["Borderô"]);
+    return !sourceBordero || sourceBordero === limpaChave(targetRow["Borderô"]);
+  };
+
+  const sharesSourceParty = (sourceRow, targetRow) =>
+    ["Cliente", "Sacado"].some((field) => {
+      const sourceParty = normalizarChaveEntidade(sourceRow[field]);
+      return sourceParty && sourceParty === normalizarChaveEntidade(targetRow[field]);
+    });
+
+  const findOpenReplacementCandidates = (targetRow) => {
     if (!isStatusBaixado(targetRow) && !hasRowPgto(targetRow)) return null;
 
     const candidates = [];
     candidates.push(...(openReplacementIndex.clienteDcto.get(clienteDctoKey(targetRow)) || []));
     candidates.push(...(openReplacementIndex.sacadoDcto.get(sacadoDctoKey(targetRow)) || []));
 
-    return getSafeMatch(Array.from(new Set(candidates)));
+    return [...new Set(candidates)].filter((item) => matchesSourceBordero(item, targetRow));
   };
 
-  const findMatchedSource = (targetRow) => {
-    const openReplacement = findOpenReplacementSource(targetRow);
-    if (openReplacement) {
-      return {
-        matchedSource: openReplacement,
-        matchType: "Dcto aberto sem Pgto substitui título baixado",
-      };
-    }
+  const findSourceCandidates = (targetRow) => {
+    const replacements = findOpenReplacementCandidates(targetRow);
+    if (getSafeMatch(replacements)) return replacements;
 
     const searchSteps = [
-      { index: sourceIndex.rawBordero, normalized: false, bordero: true, matchType: "Dcto + Dt.Emis + Vcto + Borderô" },
-      { index: sourceIndex.normalizedBordero, normalized: true, bordero: true, matchType: "Dcto normalizado + Dt.Emis + Vcto + Borderô" },
-      { index: sourceIndex.raw, normalized: false, bordero: false, matchType: "Dcto + Dt.Emis + Vcto" },
-      { index: sourceIndex.normalized, normalized: true, bordero: false, matchType: "Dcto normalizado + Dt.Emis + Vcto" },
+      { index: sourceIndex.rawBordero, normalized: false, bordero: true },
+      { index: sourceIndex.normalizedBordero, normalized: true, bordero: true },
+      { index: sourceIndex.raw, normalized: false, bordero: false },
+      { index: sourceIndex.normalized, normalized: true, bordero: false },
     ];
 
+    const ambiguousCandidates = new Set(replacements);
     for (const step of searchSteps) {
       const candidates = [];
       makeMatchKeys(targetRow, step.normalized, step.bordero).forEach((key) => {
         candidates.push(...(step.index.get(key) || []));
       });
 
-      const matchedSource = getSafeMatch(candidates);
-      if (matchedSource) return { matchedSource, matchType: step.matchType };
+      const eligible = candidates.filter((item) =>
+        matchesSourceBordero(item, targetRow) &&
+        (step.bordero || sharesSourceParty(item.row, targetRow))
+      );
+      if (getSafeMatch(eligible)) return eligible;
+      eligible.forEach((item) => ambiguousCandidates.add(item));
     }
 
-    return null;
+    return [...ambiguousCandidates];
   };
 
   const hasColumn = (targetRow, columnName) =>
@@ -1315,69 +1246,33 @@ const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) =
     return payload;
   };
 
-  const payloadSignature = (payload) =>
-    JSON.stringify(
-      Object.keys(payload)
-        .filter((key) => key !== "id")
-        .sort()
-        .reduce((acc, key) => {
-          acc[key] = payload[key];
-          return acc;
-        }, {})
-    );
-
   const matchedRows = [];
-  const rowsToUpdate = [];
+  const targetIdsByTitle = new Map();
 
   secInfoRows.forEach((targetRow) => {
-    const match = findMatchedSource(targetRow);
-    if (!match) return;
+    const candidates = findSourceCandidates(targetRow);
+    if (!candidates.length) return;
 
-    const { matchedSource, matchType } = match;
-    const payload = buildWbaUpdatePayload(matchedSource.row, targetRow, matchedSource.nextValue);
-
-    if (Object.keys(payload).length <= 1) return;
-
-    matchedRows.push({
-      id: targetRow.id,
-      matchType,
-      source: matchedSource.row,
-      target: targetRow,
-      payload,
+    candidates.forEach(({ titleKey }) => {
+      if (!targetIdsByTitle.has(titleKey)) targetIdsByTitle.set(titleKey, new Set());
+      targetIdsByTitle.get(titleKey).add(targetRow.id);
     });
-
-    rowsToUpdate.push(payload);
+    matchedRows.push({ targetRow, source: getSafeMatch(candidates) });
   });
 
-  const fallbackMatchedCount = matchedRows.filter((row) =>
-    row.matchType.includes("normalizado") || row.matchType === "Dcto + Dt.Emis + Vcto"
-  ).length;
-
-  const uniquePayloadsById = new Map();
-  rowsToUpdate.forEach((payload) => {
-    uniquePayloadsById.set(payload.id, payload);
-  });
-
-  const uniqueRowsToUpdate = Array.from(uniquePayloadsById.values());
-
-  console.group("Atualização WBA secInfo");
-  console.log("Linhas WBA classificadas no upload:", sourceItems.length);
-  console.log("Borderôs consultados:", borderos);
-  console.log("Vctos consultados:", vctos);
-  console.log("Linhas candidatas encontradas na secInfo:", secInfoRows?.length || 0);
-  console.log("Matches totais:", matchedRows.length);
-  console.log("Linhas enviadas para update:", uniqueRowsToUpdate.length);
-  if (matchedRows.length === 0) {
-    console.table(sourceItems.slice(0, 10).map((item) => item.row));
-    console.table((secInfoRows || []).slice(0, 10));
-  }
-  console.groupEnd();
+  const uniqueMatches = matchedRows.filter(({ source }) =>
+    source && targetIdsByTitle.get(source.titleKey).size === 1
+  );
+  const ambiguousCount = matchedRows.length - uniqueMatches.length;
+  const rowsToUpdate = uniqueMatches.map(({ source, targetRow }) =>
+    buildWbaUpdatePayload(source.row, targetRow, source.nextValue)
+  );
 
   let updatedCount = 0;
   const UPDATE_BATCH_SIZE = 500;
 
-  for (let i = 0; i < uniqueRowsToUpdate.length; i += UPDATE_BATCH_SIZE) {
-    const batch = uniqueRowsToUpdate.slice(i, i + UPDATE_BATCH_SIZE);
+  for (let i = 0; i < rowsToUpdate.length; i += UPDATE_BATCH_SIZE) {
+    const batch = rowsToUpdate.slice(i, i + UPDATE_BATCH_SIZE);
     const { error } = await supabase
       .from("secInfo")
       .upsert(batch, { onConflict: "id" });
@@ -1387,17 +1282,10 @@ const updateSecInfoInadimplenciaFromSmartRows = async (rows, setSmartProgress) =
     }
 
     updatedCount += batch.length;
-    setSmartProgress(`Atualizando dados WBA na secInfo... ${updatedCount} / ${uniqueRowsToUpdate.length}`);
+    setSmartProgress(`Atualizando dados WBA na secInfo... ${updatedCount} / ${rowsToUpdate.length}`);
   }
 
-  return {
-    updatedCount,
-    classifiedCount: sourceItems.length,
-    fetchedCount: secInfoRows?.length || 0,
-    matchedCount: matchedRows.length,
-    fallbackMatchedCount,
-    changedCount: uniqueRowsToUpdate.length,
-  };
+  return { updatedCount, ambiguousCount };
 };
 
 export default function UploadData({ hideValues = false, onDataUpdated }) {
@@ -1644,7 +1532,10 @@ export default function UploadData({ hideValues = false, onDataUpdated }) {
 
       setSmartProgress("Salvando histórico de atraso…");
       const historyNotice = await saveHistoryAfterUpdate();
-      setSmartStatus(`✅ Dados Atualizados com Sucesso: ${insertedCount} novo(s), ${updatedCount} atualizado(s), ${deletedCount} removido(s).${historyNotice}`);
+      const wbaNotice = secInfoInadimplencia.ambiguousCount
+        ? ` ${secInfoInadimplencia.ambiguousCount} registro(s) WBA ignorado(s) por falta de correspondência única.`
+        : "";
+      setSmartStatus(`✅ Dados Atualizados com Sucesso: ${insertedCount} novo(s), ${updatedCount} atualizado(s), ${deletedCount} removido(s).${wbaNotice}${historyNotice}`);
       setSmartProgress("");
       setSmartFiles([]);
       document.getElementById("smart-upload-input").value = "";
