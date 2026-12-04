@@ -30,6 +30,44 @@ const isPartialSettlement = (row) => {
   return isSettled(row) && Boolean(parseIsoDateLocal(row.Pgto)) && paid > 0 && total > paid;
 };
 const isOpen = (row) => /^(aberto|a vencer|vencido|em aberto)$/.test(normalize(row.Status)) && !row.Pgto;
+
+export function findSmartRenewalsWithoutOp(rows) {
+  const groups = new Map();
+
+  for (const row of rows) {
+    const dcto = String(row.Dcto ?? "").trim().replace(/\.0$/, "");
+    const sacado = entity(row.Sacado);
+    const originalDue = row[IMPORT_ORIGINAL_VCTO_FIELD] || row.Vcto;
+    const face = cents(row.Entrada);
+    if (!dcto || !sacado || !parseIsoDateLocal(originalDue) || !(face > 0)) continue;
+
+    const key = JSON.stringify([dcto, sacado, originalDue, face]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+
+  const renewals = new Set();
+  for (const group of groups.values()) {
+    if (group.some((row) => Number.isFinite(row["Borderô"]))) continue;
+    const withoutOp = group.filter((row) => normalize(row[SMART_SOURCE_TYPE]) === "out" &&
+      (row["Borderô"] === null || row["Borderô"] === undefined || row["Borderô"] === ""));
+    const openRows = withoutOp.filter((row) => isOpen(row) && entity(row.Cliente) &&
+      parseIsoDateLocal(row["Dt.Emis"]) && parseIsoDateLocal(row.Vcto));
+    if (openRows.length !== 1) continue;
+
+    const [current] = openRows;
+    const previousRows = withoutOp.filter((row) =>
+      normalize(row.Status) === "baixado" && cents(row["Vl Pgto"]) === 0 &&
+      row.Pgto === current["Dt.Emis"] && parseIsoDateLocal(row["Dt.Emis"]) &&
+      row["Dt.Emis"] < current["Dt.Emis"] &&
+      (!entity(row.Cliente) || entity(row.Cliente) === entity(current.Cliente))
+    );
+    if (previousRows.length === 1) renewals.add(current);
+  }
+
+  return renewals;
+}
+
 const isRemainingBalance = (row) => !isRepurchased(row) && !isPartialSettlement(row) &&
   (isOpen(row) || Boolean(parseIsoDateLocal(row.Pgto)));
 const isFullyRepurchased = (row) => {

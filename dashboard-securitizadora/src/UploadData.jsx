@@ -18,7 +18,7 @@ import * as XLSX from "xlsx";
 import {
   SMART_SOURCE_TOTAL, SMART_SOURCE_FEES, SMART_SOURCE_DISCOUNT,
   SMART_RENEWAL_PREVIOUS_KEYS, SMART_SOURCE_TYPE, isUsefulSmartRow,
-  getOriginalSmartTitle, reconcileSmartPartialRepurchases,
+  findSmartRenewalsWithoutOp, getOriginalSmartTitle, reconcileSmartPartialRepurchases,
   stripSmartSourceMetadata, planSmartTitleUpdates,
 } from "./smartPartialRepurchaseRules";
 
@@ -1353,11 +1353,15 @@ export default function UploadData({ hideValues = false, onDataUpdated }) {
       .slice(headerIndex + 1)
       .map((row) => buildSmartSourceRow(headers, row))
       .map(mapSmartRow);
-    const reconciledSmartRows = reconcileSmartRenewalRows(mappedRows);
+    const renewalsWithoutOp = findSmartRenewalsWithoutOp(mappedRows);
+    const reconciledSmartRows = reconcileSmartRenewalRows(
+      mappedRows.filter((row) => !renewalsWithoutOp.has(row))
+    );
 
     return {
-      smartRows: reconciledSmartRows.filter(isUsefulSmartRow),
+      smartRows: [...reconciledSmartRows.filter(isUsefulSmartRow), ...renewalsWithoutOp],
       secInfoInadimplenciaRows: mappedRows.filter((row) =>
+        !renewalsWithoutOp.has(row) &&
         hasInadimplenciaValue(row) &&
         limpaChave(row.Dcto) &&
         limpaChave(row.Vcto)

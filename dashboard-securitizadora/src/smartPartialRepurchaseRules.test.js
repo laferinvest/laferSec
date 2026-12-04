@@ -5,7 +5,7 @@ import { applyPortfolioStatuses, isRepurchaseStatus } from "./portfolioRiskRules
 import { IMPORT_ORIGINAL_VCTO_FIELD as ORIGINAL, stripImportMetadata } from "./uploadOriginalDueDateRules.js";
 import {
   SMART_SOURCE_TOTAL as TOTAL, SMART_SOURCE_FEES as FEES, SMART_SOURCE_DISCOUNT as DISCOUNT,
-  SMART_SOURCE_TYPE, isUsefulSmartRow,
+  SMART_SOURCE_TYPE, findSmartRenewalsWithoutOp, isUsefulSmartRow,
   reconcileSmartPartialRepurchases, planSmartTitleUpdates, getOriginalSmartTitle,
   getPartialRepurchaseEvents, stripSmartSourceMetadata, getSmartTitleAmounts,
   isPartialRepurchaseEvent,
@@ -47,6 +47,30 @@ test("NPP sem OP mantém clientes distintos e a reimportação atualiza o mesmo 
   }));
   const extended = { ...first, Vcto: "2026-12-08", [ORIGINAL]: first.Vcto };
   assert.equal(planSmartTitleUpdates([extended], saved).rowsToUpdate[0].id, saved[0].id);
+});
+
+test("aceita OUT sem OP somente com uma baixa anterior correspondente", () => {
+  const current = {
+    Cliente: "Empresa Alfa", Sacado: "Empresa Alfa-Sacado", Dcto: "1",
+    "Borderô": null, "Dt.Emis": "2026-12-03", Vcto: "2026-12-08", [ORIGINAL]: "2026-11-30",
+    Status: "Aberto", Pgto: null, Entrada: 2038.72, "Vl Pgto": 0, [SMART_SOURCE_TYPE]: "OUT",
+  };
+  const previous = {
+    ...current, Cliente: null, "Dt.Emis": "2026-11-26", Vcto: "2026-11-30",
+    Status: "Baixado", Pgto: "2026-12-03",
+  };
+
+  assert.deepEqual([...findSmartRenewalsWithoutOp([current, previous])], [current]);
+  for (const rows of [
+    [current],
+    [current, { ...previous, Sacado: "Empresa Beta-Sacado" }],
+    [current, { ...previous, "Vl Pgto": 100 }],
+    [current, previous, { ...previous }],
+    [current, { ...current, Vcto: "2026-12-09" }, previous],
+    [current, previous, { ...previous, "Borderô": 312 }],
+  ]) {
+    assert.equal(findSmartRenewalsWithoutOp(rows).size, 0);
+  }
 });
 
 const original = {
